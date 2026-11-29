@@ -17,10 +17,16 @@ docs/knowledge/*.md ──► indexer (OpenAI embeddings) ──► knowledge.ch
                                                             ▼
                                               MCP server `olist-mcp` (read-only role)
                                                             │ stdio
-                                                            ▼
-                                     MCP clients: Claude Desktop, MCP Inspector
-                                     (next: LangGraph agent)
+                         ┌──────────────────────────────────┴──────────────────┐
+                         ▼                                                     ▼
+              LangGraph agent `olist-agent`                           Claude Desktop,
+              (gpt-4o-mini, CLI)                                      MCP Inspector
+                         │
+                         ▼
+              Postgres: agent (conversation memory)
 ```
+
+Next: FastAPI + React chat UI.
 
 ## Tech stack
 
@@ -30,7 +36,8 @@ docs/knowledge/*.md ──► indexer (OpenAI embeddings) ──► knowledge.ch
 - Power BI Desktop — PBIP / TMDL format, semantic model stored as code
 - MCP server: official `mcp` Python SDK 2.x, sqlglot, psycopg_pool, pydantic-settings
 - RAG: OpenAI `text-embedding-3-small` + pgvector (HNSW, cosine)
-- GitLab CI: lint, unit tests, `dbt build` on a sample dataset
+- Agent: LangGraph, langchain-openai (`gpt-4o-mini`), langchain-mcp-adapters, Postgres checkpointer
+- GitLab CI: lint and unit tests for every package, `dbt build` on a sample dataset
 
 ## Data model
 
@@ -55,7 +62,7 @@ Star schema in the `marts` schema:
 
 ## MCP server
 
-`mcp_server/` exposes the warehouse to any MCP client (Claude Desktop, IDEs, the upcoming LangGraph agent).
+`mcp_server/` exposes the warehouse to any MCP client (Claude Desktop, IDEs, the LangGraph agent below).
 
 | Tool | What it does |
 |---|---|
@@ -73,6 +80,58 @@ Star schema in the `marts` schema:
 **Design** — Hexagonal (ports & adapters): `domain` and `services` depend only on ports; Postgres, OpenAI and MCP live in adapters and entrypoints. Services get their dependencies through constructors, so tests run on in-memory fakes. An architecture test fails the build if the core imports `psycopg`, `openai` or `mcp`.
 
 ![Claude Desktop answering a revenue question through the MCP server](docs/img/claude-desktop-revenue.png)
+
+## LangGraph agent
+
+`agent/` is an MCP client: it starts `olist-mcp` as a child process over stdio, loads its tools and answers questions with `gpt-4o-mini`. The agent never touches the database directly — every query goes through the MCP server and its safety layers.
+
+### Explicit workflow (default)
+
+The code decides the order of steps; the LLM is used only where language understanding is needed.
+
+```mermaid
+flowchart LR
+    START([start]) --> contextualize --> route --> search_docs
+    search_docs -- docs --> answer
+    search_docs -- data --> load_schema --> write_sql --> run_sql
+    run_sql -- "SQL error, max 3 tries" --> write_sql
+    run_sql --> answer --> END([end])
+```
+
+| Node | Who does the work | What it does |
+|---|---|---|
+| `contextualize` | LLM (only with history) | rewrites a follow-up ("and in 2018?") into a standalone question, resets per-turn fields |
+| `route` | LLM, structured output | `data` (needs SQL) or `docs` (definition question) |
+| `search_docs` | code → MCP tool | metric definitions from the knowledge base |
+| `load_schema` | code → MCP tools | descriptions of all `marts` tables |
+| `write_sql` | LLM, structured output | one `SELECT`; on retry it sees its previous SQL and the database error |
+| `run_sql` | code → MCP tool | runs the query; an error sends the graph back to `write_sql` (max 3 attempts) |
+| `answer` | LLM | answer in the language of the question, from the context only |
+
+The free tool-calling loop (ReAct: the LLM picks the next tool itself) is kept as `--mode react` to compare both approaches in the evaluation stage.
+
+### Conversation memory
+
+With `--thread <id>` the graph state is saved to Postgres (schema `agent`) after every node. The next run with the same id — a new process — continues the conversation:
+
+```
+$ olist-agent --thread demo "What was the total revenue in 2017?"   # output shortened
+[route] route: data
+[write_sql] sql: SELECT SUM(items_amount) AS total_revenue FROM fct_orders WHERE EXTRACT(YEAR FROM order_date) = 2017;
+[answer] answer: The total revenue in 2017 was R$ 6,155,806.98.
+
+$ olist-agent --thread demo "А за 2018?"
+[contextualize] question: Каков был общий доход в 2018 году?
+[route] route: data
+[answer] answer: Общий доход в 2018 году составил R$ 7,386,050.80.
+```
+
+### Design
+
+- **Dependency injection** — `build_workflow(model, tools, checkpointer=...)` gets the LLM, the tools and the checkpointer from outside; the nodes live in a `WorkflowNodes` class with constructor injection. The CLI is the composition root.
+- **One MCP session per run** — without it the adapter starts a new server process for every tool call.
+- **Prompts per node** — the router, the SQL writer and the answer get short prompts with only the rules they need; metric definitions live in the knowledge base, not in prompts.
+- **Tests without OpenAI** — scripted fake LLMs replay `Route`, `SqlQuery` and text replies, fake tools mimic MCP results and errors, `InMemorySaver` replaces Postgres. Tests check how many times the LLM is called, what context it gets, the SQL retry and the reset between turns.
 
 ## Run locally
 
@@ -112,6 +171,14 @@ Star schema in the `marts` schema:
      }
    }
    ```
+
+8. Ask the agent (it starts the MCP server itself):
+
+       cd ../agent && uv sync
+       uv run --env-file ../.env olist-agent "What was the total revenue in 2017?"
+       uv run --env-file ../.env olist-agent "What is AOV?"
+       uv run --env-file ../.env olist-agent --thread demo "Revenue by year?"
+       uv run --env-file ../.env olist-agent --mode react "Top 5 categories by revenue"
 
 ## Development workflow
 
