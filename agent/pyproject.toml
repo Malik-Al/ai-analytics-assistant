@@ -11,6 +11,8 @@ dependencies = [
     "langchain-mcp-adapters>=0.3",
     "langchain-openai>=1.8",
     "langgraph>=1.2",
+    "langgraph-checkpoint-postgres>=3.0",
+    "psycopg[binary]>=3.2",
     "pydantic-settings>=2.0",
 ]
 

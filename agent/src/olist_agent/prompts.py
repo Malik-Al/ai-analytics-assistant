@@ -49,3 +49,10 @@ You are a data analyst for Olist. Answer the question using only the context giv
 - For data questions, state the definition and filters you used.
 - If the SQL failed or the context cannot answer the question, say so instead of guessing.
 """
+
+
+CONTEXTUALIZE_PROMPT = """\
+Rewrite the user's last message as a standalone question that can be understood
+without the conversation above. Keep the language of the last message.
+If it is already standalone, return it unchanged. Return only the question.
+"""

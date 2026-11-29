@@ -1,8 +1,9 @@
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import ToolException, tool
+from langgraph.checkpoint.memory import InMemorySaver
 
-from olist_agent.prompts import ANSWER_PROMPT, ROUTER_PROMPT
+from olist_agent.prompts import ANSWER_PROMPT, CONTEXTUALIZE_PROMPT, ROUTER_PROMPT
 from olist_agent.workflow import MAX_SQL_ATTEMPTS, Route, SqlQuery, build_workflow
 from tests.fakes import ScriptedModel
 
@@ -154,3 +155,66 @@ async def test_sql_retries_stop_after_max_attempts():
     assert len(model.calls) == 1 + MAX_SQL_ATTEMPTS + 1
     # the answer node is told that the SQL failed, so it does not invent a number
     assert "SQL failed:" in model.calls[-1][1].content
+
+
+async def test_follow_up_is_rewritten_with_history_from_the_same_thread():
+    model = ScriptedModel(
+        [
+            # turn 1: no history, so contextualize does not call the LLM
+            Route(route="data"),
+            SqlQuery(sql="select 1"),
+            AIMessage(content="Revenue in 2017 was R$ 6,155,806.98."),
+            # turn 2: contextualize rewrites the follow-up
+            AIMessage(content="What was the total revenue in 2018?"),
+            Route(route="data"),
+            SqlQuery(sql="select 2"),
+            AIMessage(content="Revenue in 2018 was ..."),
+        ]
+    )
+    workflow = build_workflow(model, TOOLS, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "t1"}}
+
+    await workflow.ainvoke({"question": "What was the total revenue in 2017?"}, config)
+    result = await workflow.ainvoke({"question": "And in 2018?"}, config)
+
+    assert result["question"] == "What was the total revenue in 2018?"
+    rewrite_call = model.calls[3]
+    assert rewrite_call[0].content == CONTEXTUALIZE_PROMPT
+    assert [m.content for m in rewrite_call[1:]] == [
+        "What was the total revenue in 2017?",
+        "Revenue in 2017 was R$ 6,155,806.98.",
+        "And in 2018?",
+    ]
+    assert len(result["messages"]) == 4  # 2 questions + 2 answers
+
+
+async def test_new_turn_resets_sql_attempts():
+    model = ScriptedModel(
+        [Route(route="data")]
+        + [SqlQuery(sql="select nope")] * MAX_SQL_ATTEMPTS
+        + [ANSWER, AIMessage(content="Revenue in 2018?"), Route(route="data")]
+        + [SqlQuery(sql="select nope"), SqlQuery(sql="select 1"), ANSWER]
+    )
+    workflow = build_workflow(model, TOOLS, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "t1"}}
+
+    first = await workflow.ainvoke({"question": "Revenue in 2017?"}, config)
+    second = await workflow.ainvoke({"question": "And 2018?"}, config)
+
+    assert first["attempts"] == MAX_SQL_ATTEMPTS
+    # without the reset the 2nd turn would start at 3 attempts and never retry
+    assert second["attempts"] == 2
+    assert second["error"] is None
+
+
+async def test_threads_do_not_share_history():
+    model = ScriptedModel([Route(route="docs"), ANSWER, Route(route="docs"), ANSWER])
+    workflow = build_workflow(model, TOOLS, checkpointer=InMemorySaver())
+
+    await workflow.ainvoke({"question": "What is AOV?"}, {"configurable": {"thread_id": "a"}})
+    result = await workflow.ainvoke(
+        {"question": "What is revenue?"}, {"configurable": {"thread_id": "b"}}
+    )
+
+    assert len(result["messages"]) == 2  # only thread b's question and answer
+    assert len(model.calls) == 4  # no rewrite call: thread b has no history

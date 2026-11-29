@@ -7,17 +7,25 @@ START -> route -> search_docs --docs--------------------------------> answer -> 
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
-from olist_agent.prompts import ANSWER_PROMPT, ROUTER_PROMPT, SQL_PROMPT
+from olist_agent.prompts import ANSWER_PROMPT, CONTEXTUALIZE_PROMPT, ROUTER_PROMPT, SQL_PROMPT
 
 MAX_SQL_ATTEMPTS = 3
 
@@ -38,6 +46,8 @@ class SqlQuery(BaseModel):
 
 
 class WorkflowState(TypedDict, total=False):
+    # conversation history (user questions and answers), kept across turns by the checkpointer
+    messages: Annotated[list[AnyMessage], add_messages]
     question: str
     route: Literal["data", "docs"]
     docs: str
@@ -63,10 +73,27 @@ def after_run_sql(state: WorkflowState) -> Literal["write_sql", "answer"]:
     return "answer"
 
 
-def build_workflow(model: BaseChatModel, tools: list[BaseTool]) -> CompiledStateGraph:
+def build_workflow(
+    model: BaseChatModel,
+    tools: list[BaseTool],
+    *,
+    checkpointer: BaseCheckpointSaver | None = None,
+) -> CompiledStateGraph:
     by_name = {t.name: t for t in tools}
     router_llm = model.with_structured_output(Route)
     sql_llm = model.with_structured_output(SqlQuery)
+
+    async def contextualize(state: WorkflowState) -> dict:
+        """Start a turn: reset per-turn fields, turn a follow-up into a standalone question."""
+        question = state["question"]
+        turn = {"messages": [HumanMessage(question)], "error": None, "attempts": 0}
+        history = state.get("messages", [])
+        if not history:
+            return turn
+        rewritten = await model.ainvoke(
+            [SystemMessage(CONTEXTUALIZE_PROMPT), *history, HumanMessage(question)]
+        )
+        return {**turn, "question": rewritten.text}
 
     async def route(state: WorkflowState) -> dict:
         decision = await router_llm.ainvoke(
@@ -116,16 +143,18 @@ def build_workflow(model: BaseChatModel, tools: list[BaseTool]) -> CompiledState
             )
         context += f"\n\nReply in the language of this question: {state['question']}"
         reply = await model.ainvoke([SystemMessage(ANSWER_PROMPT), HumanMessage(context)])
-        return {"answer": reply.text}
+        return {"answer": reply.text, "messages": [AIMessage(reply.text)]}
 
     graph = StateGraph(WorkflowState)
+    graph.add_node("contextualize", contextualize)
     graph.add_node("route", route)
     graph.add_node("search_docs", search_docs)
     graph.add_node("load_schema", load_schema)
     graph.add_node("write_sql", write_sql)
     graph.add_node("run_sql", run_sql)
     graph.add_node("answer", answer)
-    graph.add_edge(START, "route")
+    graph.add_edge(START, "contextualize")
+    graph.add_edge("contextualize", "route")
     graph.add_edge("route", "search_docs")
     graph.add_conditional_edges(
         "search_docs",
@@ -136,4 +165,4 @@ def build_workflow(model: BaseChatModel, tools: list[BaseTool]) -> CompiledState
     graph.add_edge("write_sql", "run_sql")
     graph.add_conditional_edges("run_sql", after_run_sql)
     graph.add_edge("answer", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
