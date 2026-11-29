@@ -1,8 +1,9 @@
 """Explicit workflow: code decides the order of steps, the LLM only routes, writes SQL and answers.
 
-START -> route -> search_docs --docs--------------------------------> answer -> END
-                              --data--> load_schema -> write_sql -> run_sql -> answer
-                                                         ^--- SQL error, max 3 tries
+START -> contextualize -> route -> search_docs
+search_docs --docs--> answer -> END
+search_docs --data--> load_schema -> write_sql -> run_sql -> answer -> END
+                                     ^--- SQL error (back from run_sql), max 3 tries
 """
 
 from __future__ import annotations
@@ -66,11 +67,105 @@ async def call_tool(tool: BaseTool, args: dict) -> ToolMessage:
     return await tool.ainvoke(call)
 
 
+def sql_context(state: WorkflowState) -> str:
+    """Text for the SQL writer: question, knowledge base, tables and the last error, if any."""
+    context = (
+        f"Question: {state['question']}\n\n"
+        f"Knowledge base:\n{state['docs']}\n\n"
+        f"Tables:\n{state['schema']}"
+    )
+    if state.get("error"):
+        context += f"\n\nYour previous SQL failed:\n{state['sql']}\nError: {state['error']}"
+    return context
+
+
+def answer_context(state: WorkflowState) -> str:
+    """Text for the final answer: question, knowledge base and, for data questions, SQL + result."""
+    context = f"Question: {state['question']}\n\nKnowledge base:\n{state['docs']}"
+    if state["route"] == "data":
+        context += f"\n\nSQL:\n{state['sql']}\n\n"
+        context += (
+            f"SQL failed: {state['error']}" if state.get("error") else f"Result:\n{state['result']}"
+        )
+    # Repeated at the end on purpose: otherwise gpt-4o-mini drifts to Portuguese
+    # (the language of the Olist data).
+    context += f"\n\nReply in the language of this question: {state['question']}"
+    return context
+
+
+def after_search_docs(state: WorkflowState) -> Literal["load_schema", "answer"]:
+    """Data questions go to SQL, docs questions go straight to the answer."""
+    if state["route"] == "data":
+        return "load_schema"
+    return "answer"
+
+
 def after_run_sql(state: WorkflowState) -> Literal["write_sql", "answer"]:
     """Retry the SQL with the error message, at most MAX_SQL_ATTEMPTS times in total."""
     if state.get("error") and state["attempts"] < MAX_SQL_ATTEMPTS:
         return "write_sql"
     return "answer"
+
+
+class WorkflowNodes:
+    """The workflow's nodes. Dependencies come through the constructor (DI):
+    the real LLM and MCP tools in the CLI, fakes in tests."""
+
+    def __init__(self, model: BaseChatModel, tools: list[BaseTool]) -> None:
+        self._model = model
+        self._tools = {t.name: t for t in tools}
+        self._router = model.with_structured_output(Route)
+        self._sql_writer = model.with_structured_output(SqlQuery)
+
+    async def contextualize(self, state: WorkflowState) -> dict:
+        """Start a turn: reset per-turn fields, turn a follow-up into a standalone question."""
+        question = state["question"]
+        turn = {"messages": [HumanMessage(question)], "error": None, "attempts": 0}
+        history = state.get("messages", [])
+        if not history:
+            return turn
+        rewritten = await self._model.ainvoke(
+            [SystemMessage(CONTEXTUALIZE_PROMPT), *history, HumanMessage(question)]
+        )
+        return {**turn, "question": rewritten.text}
+
+    async def route(self, state: WorkflowState) -> dict:
+        decision = await self._router.ainvoke(
+            [SystemMessage(ROUTER_PROMPT), HumanMessage(state["question"])]
+        )
+        return {"route": decision.route}
+
+    async def search_docs(self, state: WorkflowState) -> dict:
+        found = await call_tool(self._tools["search_docs"], {"query": state["question"]})
+        return {"docs": found.text}
+
+    async def load_schema(self, state: WorkflowState) -> dict:
+        listed = await call_tool(self._tools["list_tables"], {})
+        tables = listed.artifact["structured_content"]["result"]
+        described = [
+            await call_tool(self._tools["describe_table"], {"table_name": t["table_name"]})
+            for t in tables
+        ]
+        return {"schema": "\n\n".join(d.text for d in described)}
+
+    async def write_sql(self, state: WorkflowState) -> dict:
+        query = await self._sql_writer.ainvoke(
+            [SystemMessage(SQL_PROMPT), HumanMessage(sql_context(state))]
+        )
+        return {"sql": query.sql}
+
+    async def run_sql(self, state: WorkflowState) -> dict:
+        executed = await call_tool(self._tools["run_readonly_sql"], {"sql": state["sql"]})
+        attempts = state.get("attempts", 0) + 1
+        if executed.status == "error":
+            return {"error": executed.text, "attempts": attempts}
+        return {"result": executed.text, "error": None, "attempts": attempts}
+
+    async def answer(self, state: WorkflowState) -> dict:
+        reply = await self._model.ainvoke(
+            [SystemMessage(ANSWER_PROMPT), HumanMessage(answer_context(state))]
+        )
+        return {"answer": reply.text, "messages": [AIMessage(reply.text)]}
 
 
 def build_workflow(
@@ -79,90 +174,14 @@ def build_workflow(
     *,
     checkpointer: BaseCheckpointSaver | None = None,
 ) -> CompiledStateGraph:
-    by_name = {t.name: t for t in tools}
-    router_llm = model.with_structured_output(Route)
-    sql_llm = model.with_structured_output(SqlQuery)
-
-    async def contextualize(state: WorkflowState) -> dict:
-        """Start a turn: reset per-turn fields, turn a follow-up into a standalone question."""
-        question = state["question"]
-        turn = {"messages": [HumanMessage(question)], "error": None, "attempts": 0}
-        history = state.get("messages", [])
-        if not history:
-            return turn
-        rewritten = await model.ainvoke(
-            [SystemMessage(CONTEXTUALIZE_PROMPT), *history, HumanMessage(question)]
-        )
-        return {**turn, "question": rewritten.text}
-
-    async def route(state: WorkflowState) -> dict:
-        decision = await router_llm.ainvoke(
-            [SystemMessage(ROUTER_PROMPT), HumanMessage(state["question"])]
-        )
-        return {"route": decision.route}
-
-    async def search_docs(state: WorkflowState) -> dict:
-        found = await call_tool(by_name["search_docs"], {"query": state["question"]})
-        return {"docs": found.text}
-
-    async def load_schema(state: WorkflowState) -> dict:
-        listed = await call_tool(by_name["list_tables"], {})
-        tables = listed.artifact["structured_content"]["result"]
-        described = [
-            await call_tool(by_name["describe_table"], {"table_name": t["table_name"]})
-            for t in tables
-        ]
-        return {"schema": "\n\n".join(d.text for d in described)}
-
-    async def write_sql(state: WorkflowState) -> dict:
-        context = (
-            f"Question: {state['question']}\n\n"
-            f"Knowledge base:\n{state['docs']}\n\n"
-            f"Tables:\n{state['schema']}"
-        )
-        if state.get("error"):
-            context += f"\n\nYour previous SQL failed:\n{state['sql']}\nError: {state['error']}"
-        query = await sql_llm.ainvoke([SystemMessage(SQL_PROMPT), HumanMessage(context)])
-        return {"sql": query.sql}
-
-    async def run_sql(state: WorkflowState) -> dict:
-        executed = await call_tool(by_name["run_readonly_sql"], {"sql": state["sql"]})
-        attempts = state.get("attempts", 0) + 1
-        if executed.status == "error":
-            return {"error": executed.text, "attempts": attempts}
-        return {"result": executed.text, "error": None, "attempts": attempts}
-
-    async def answer(state: WorkflowState) -> dict:
-        context = f"Question: {state['question']}\n\nKnowledge base:\n{state['docs']}"
-        if state["route"] == "data":
-            context += f"\n\nSQL:\n{state['sql']}\n\n"
-            context += (
-                f"SQL failed: {state['error']}"
-                if state.get("error")
-                else f"Result:\n{state['result']}"
-            )
-        context += f"\n\nReply in the language of this question: {state['question']}"
-        reply = await model.ainvoke([SystemMessage(ANSWER_PROMPT), HumanMessage(context)])
-        return {"answer": reply.text, "messages": [AIMessage(reply.text)]}
-
+    nodes = WorkflowNodes(model, tools)
     graph = StateGraph(WorkflowState)
-    graph.add_node("contextualize", contextualize)
-    graph.add_node("route", route)
-    graph.add_node("search_docs", search_docs)
-    graph.add_node("load_schema", load_schema)
-    graph.add_node("write_sql", write_sql)
-    graph.add_node("run_sql", run_sql)
-    graph.add_node("answer", answer)
+    # add_sequence adds the nodes and the edges between them; the node name is the method name.
+    graph.add_sequence([nodes.contextualize, nodes.route, nodes.search_docs])
+    graph.add_sequence([nodes.load_schema, nodes.write_sql, nodes.run_sql])
+    graph.add_node(nodes.answer)
     graph.add_edge(START, "contextualize")
-    graph.add_edge("contextualize", "route")
-    graph.add_edge("route", "search_docs")
-    graph.add_conditional_edges(
-        "search_docs",
-        lambda state: state["route"],
-        {"data": "load_schema", "docs": "answer"},
-    )
-    graph.add_edge("load_schema", "write_sql")
-    graph.add_edge("write_sql", "run_sql")
+    graph.add_conditional_edges("search_docs", after_search_docs)
     graph.add_conditional_edges("run_sql", after_run_sql)
     graph.add_edge("answer", END)
     return graph.compile(checkpointer=checkpointer)
