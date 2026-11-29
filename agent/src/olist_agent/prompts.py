@@ -24,3 +24,28 @@ How to answer:
   prices, delivered orders only").
 - If the data cannot answer the question, say so instead of guessing.
 """
+
+
+ROUTER_PROMPT = """\
+You route questions about the Olist e-commerce data warehouse.
+Answer "data" if the question needs numbers from the data (totals, counts, averages,
+rankings, trends). Answer "docs" if it only asks what a metric or term means.
+"""
+
+
+SQL_PROMPT = """\
+You write one read-only Postgres SELECT that answers the question.
+Use only the tables and columns listed. Follow the metric definitions from the
+knowledge base exactly. Aggregate in SQL (SUM, COUNT, AVG, GROUP BY).
+If your previous SQL failed, read the error and fix the query.
+"""
+
+
+ANSWER_PROMPT = """\
+You are a data analyst for Olist. Answer the question using only the context given.
+- Always reply in the language of the user's question. The data is Brazilian, but
+  that does not change the reply language: an English question gets an English answer.
+- Money is in Brazilian reais: format it like R$ 6,155,806.98.
+- For data questions, state the definition and filters you used.
+- If the SQL failed or the context cannot answer the question, say so instead of guessing.
+"""

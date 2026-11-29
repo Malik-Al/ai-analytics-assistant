@@ -22,3 +22,24 @@ class FakeToolModel(GenericFakeChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.seen_messages.append(list(messages))
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+
+class ScriptedModel:
+    """Fake LLM for the workflow: replies with scripted objects in order.
+
+    with_structured_output() returns the same script, so a test lists
+    Route(...), SqlQuery(...) and AIMessage(...) in the order the nodes call the LLM.
+    """
+
+    def __init__(self, replies: list[Any]) -> None:
+        self.replies = list(replies)
+        self.calls: list[list[Any]] = []
+        self.schemas: list[type] = []
+
+    def with_structured_output(self, schema: type) -> ScriptedModel:
+        self.schemas.append(schema)
+        return self
+
+    async def ainvoke(self, messages: list[Any]) -> Any:
+        self.calls.append(messages)
+        return self.replies.pop(0)

@@ -61,7 +61,7 @@ async def test_ask_stops_after_max_steps():
 
 
 def test_main_reports_step_limit(monkeypatch):
-    async def fake_run(question, settings):
+    async def fake_run(question, settings, mode):
         # the MCP client (anyio task group) wraps errors from inside the session
         raise ExceptionGroup("unhandled errors", [GraphRecursionError("Recursion limit")])
 
