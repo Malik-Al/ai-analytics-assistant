@@ -119,4 +119,27 @@ api_test:
   extends: .api
   stage: test
   script:
-    - uv run pytest    
+    - uv run pytest
+
+.web:
+  image: node:24-bookworm-slim
+  cache:
+    key:
+      files: [web/package-lock.json]
+    paths: [.npm]
+  before_script:
+    - cd web
+    - npm ci --cache "$CI_PROJECT_DIR/.npm" --prefer-offline
+
+web_lint:
+  extends: .web
+  stage: lint
+  script:
+    - npm run lint
+
+web_test:
+  extends: .web
+  stage: test
+  script:
+    - npm test
+    - npm run build    
