@@ -2,7 +2,9 @@
 
 Ask questions about e-commerce data in plain English — an LLM agent writes SQL, runs it on a Postgres DWH and answers with tables and charts.
 
-> Work in progress. Built stage by stage: data warehouse → BI → MCP server → LangGraph agent → web UI → cloud.
+![Web chat: revenue by month in 2017 as a line chart with the streamed answer](docs/img/web-chat.png)
+
+> Work in progress. Built stage by stage: data warehouse → BI → MCP server → LangGraph agent → web UI → evaluation → cloud.
 
 ## Architecture (current)
 
@@ -20,13 +22,16 @@ docs/knowledge/*.md ──► indexer (OpenAI embeddings) ──► knowledge.ch
                          ┌──────────────────────────────────┴──────────────────┐
                          ▼                                                     ▼
               LangGraph agent `olist-agent`                           Claude Desktop,
-              (gpt-4o-mini, CLI)                                      MCP Inspector
-                         │
-                         ▼
-              Postgres: agent (conversation memory)
+              (gpt-4o-mini; CLI or library)                           MCP Inspector
+                         │                 │
+                         ▼                 ▼
+   Postgres: agent (memory)     FastAPI `olist-api` ── POST /api/chat/stream (SSE)
+                                           │
+                                           ▼
+                                React web chat (Vite, TypeScript)
 ```
 
-Next: FastAPI + React chat UI.
+Next: evaluation of the agent (golden set, execution accuracy) and observability.
 
 ## Tech stack
 
@@ -37,7 +42,9 @@ Next: FastAPI + React chat UI.
 - MCP server: official `mcp` Python SDK 2.x, sqlglot, psycopg_pool, pydantic-settings
 - RAG: OpenAI `text-embedding-3-small` + pgvector (HNSW, cosine)
 - Agent: LangGraph, langchain-openai (`gpt-4o-mini`), langchain-mcp-adapters, Postgres checkpointer
-- GitLab CI: lint and unit tests for every package, `dbt build` on a sample dataset
+- API: FastAPI (built-in Server-Sent Events), uvicorn
+- Web: React 19, TypeScript 7, Vite 8, zustand, Tailwind CSS 4, Recharts, react-markdown; vitest + Testing Library, oxlint
+- GitLab CI: lint and unit tests for every package (11 jobs), `dbt build` on a sample dataset
 
 ## Data model
 
@@ -133,6 +140,66 @@ $ olist-agent --thread demo "А за 2018?"
 - **Prompts per node** — the router, the SQL writer and the answer get short prompts with only the rules they need; metric definitions live in the knowledge base, not in prompts.
 - **Tests without OpenAI** — scripted fake LLMs replay `Route`, `SqlQuery` and text replies, fake tools mimic MCP results and errors, `InMemorySaver` replaces Postgres. Tests check how many times the LLM is called, what context it gets, the SQL retry and the reset between turns.
 
+## HTTP API
+
+`backend/` (`olist-api`) puts the agent behind HTTP. It imports `olist-agent` as a library; endpoints only translate HTTP ⇄ workflow.
+
+| Endpoint | Response |
+|---|---|
+| `GET /health` | `{"status": "ok"}` |
+| `POST /api/chat` | JSON `{thread_id, answer, sql, table}` — the whole turn at once (curl, evaluation) |
+| `POST /api/chat/stream` | Server-Sent Events while the graph runs |
+
+Request body: `{"question": "...", "thread_id": "..."}`; without `thread_id` the server starts a new conversation and returns its id. Every turn is saved by the Postgres checkpointer, so a thread survives server restarts.
+
+Stream events, in order:
+
+| Event | Data | When |
+|---|---|---|
+| `thread` | `{thread_id}` | first, so the client can continue the conversation |
+| `step` | `{node}` | after every graph node |
+| `sql` | `{sql}` | after `write_sql` (again on every retry) |
+| `result` | `{columns, rows, truncated}` | after a successful `run_sql` — data for the table and chart |
+| `token` | `{text}` | pieces of the answer as the LLM writes them |
+| `done` | `{answer, sql}` | end of the turn |
+| `error` | `{message}` | instead of `done`; details stay in the server log |
+
+```
+$ curl -sN localhost:8000/api/chat/stream -H 'content-type: application/json' \
+    -d '{"question": "What was the total revenue in 2017?"}'
+event: thread
+data: {"thread_id": "795fb99a26cd4142adb858b3aeb1b082"}
+
+event: step
+data: {"node": "route"}
+...
+event: result
+data: {"columns": ["total_revenue"], "rows": [[6155806.98]], "truncated": false}
+
+event: token
+data: {"text": " total"}
+...
+event: done
+data: {"answer": "The total revenue in 2017 was R$ 6,155,806.98.", "sql": "SELECT SUM(items_amount) ..."}
+```
+
+### Design
+
+- **Lifespan as the composition root** — one MCP server process and one checkpointer are opened at startup and shared by all requests; `create_app(lifespan=...)` lets tests pass a fake workflow.
+- **One graph run, two streams** — `astream(stream_mode=["updates", "messages"])`: node updates become `step`/`sql`/`result` events, LLM tokens become `token` events. Only tokens of the `answer` node reach the client (the router and the SQL writer produce JSON).
+- **Per-turn state** — the agent resets per-turn fields at the start of every turn, so a definition question after a data question carries no stale SQL or table.
+- **Errors after the stream started** — the HTTP status is already sent, so the error becomes an `error` event. If the client disconnects (Stop button), the graph stops before the next node.
+
+## Web chat
+
+`web/` is a React app. The Vite dev server proxies `/api` to FastAPI, so the browser talks to one origin.
+
+- **Streaming client** — `fetch` + a reader over the response body (the browser's `EventSource` supports only GET); an SSE parser keeps blocks and multi-byte characters that the network splits between chunks.
+- **State** — a zustand store (`turns`, `threadId`, an `AbortController` for Stop); every event goes through a pure reducer `applyEvent(turn, event)`.
+- **Results** — `chartSpec(table)` decides how to draw a SQL result: a line over a time column, bars over a category (at most 30), or only a table. Recharts is lazy-loaded in its own chunk, and the chart is memoized so it does not re-render on every streamed token.
+- **UI** — graph steps with readable labels, SQL with a copy button, Chart/Table tabs, markdown answers (raw HTML is not rendered), Stop, dark mode.
+- **Tests** — `web/tests/` mirrors `src/`: SSE parser, streaming client on a fake `fetch`, reducer, store, chart rules, components and an App integration test (58 tests).
+
 ## Run locally
 
 1. Download the [Olist dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) into `data/raw/`.
@@ -179,6 +246,16 @@ $ olist-agent --thread demo "А за 2018?"
        uv run --env-file ../.env olist-agent "What is AOV?"
        uv run --env-file ../.env olist-agent --thread demo "Revenue by year?"
        uv run --env-file ../.env olist-agent --mode react "Top 5 categories by revenue"
+
+9. Start the API (the agent and the MCP server run inside it):
+
+       cd ../backend && uv sync
+       uv run --env-file ../.env olist-api      # http://127.0.0.1:8000, Swagger UI at /docs
+
+10. Start the web chat in another terminal (from the repo root) and open http://localhost:5173:
+
+        cd web && npm ci
+        npm run dev
 
 ## Development workflow
 
