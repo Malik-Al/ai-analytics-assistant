@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatEvent } from './api/types'
-import { applyEvent, newTurn } from './chat'
+import type { ChatEvent } from '@/api/types'
+import { applyEvent, newTurn } from '@/store/turn'
 
 function run(events: ChatEvent[]) {
   return events.reduce(applyEvent, newTurn('Revenue in 2017?'))

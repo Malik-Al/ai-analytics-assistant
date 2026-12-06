@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSseBlocks } from './stream'
+import { parseSseBlocks } from '@/api/sse'
 
 describe('parseSseBlocks', () => {
   it('parses complete blocks and keeps the unfinished rest', () => {

@@ -1,4 +1,4 @@
-import type { ChatEvent, Table } from './api/types'
+import type { ChatEvent, Table } from '@/api/types'
 
 // One question and everything the assistant streamed back for it
 export type Turn = {

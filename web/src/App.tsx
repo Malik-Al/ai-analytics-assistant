@@ -1,76 +1,18 @@
-import { useState, type FormEvent } from 'react'
-import type { Turn } from './chat'
-import { useChat } from './useChat'
-import './App.css'
-
-const EXAMPLES = ['What was the total revenue in 2017?', 'What is AOV?', 'Какая выручка за 2018 год?']
+import { ChatHeader } from '@/components/ChatHeader'
+import { Composer } from '@/components/Composer'
+import { EmptyState } from '@/components/EmptyState'
+import { MessageList } from '@/components/MessageList'
+import { useChatStore } from '@/store/chatStore'
 
 function App() {
-  const { turns, busy, ask, newChat } = useChat()
-  const [question, setQuestion] = useState('')
-
-  function submit(e: FormEvent) {
-    e.preventDefault() // a form submit would reload the page
-    const text = question.trim()
-    if (!text || busy) return
-    setQuestion('')
-    void ask(text) // not awaited: the UI updates from the streamed state
-  }
+  const hasTurns = useChatStore((s) => s.turns.length > 0)
 
   return (
-    <div className="app">
-      <header>
-        <h1>Olist Analytics Assistant</h1>
-        <button type="button" onClick={newChat} disabled={busy || turns.length === 0}>
-          New chat
-        </button>
-      </header>
-
-      <main>
-        {turns.length === 0 && (
-          <div className="examples">
-            {EXAMPLES.map((example) => (
-              <button key={example} type="button" onClick={() => setQuestion(example)}>
-                {example}
-              </button>
-            ))}
-          </div>
-        )}
-        {turns.map((turn, i) => (
-          <TurnView key={i} turn={turn} />
-        ))}
-      </main>
-
-      <form onSubmit={submit}>
-        <input
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask about the Olist data…"
-          maxLength={2000}
-        />
-        <button type="submit" disabled={busy || !question.trim()}>
-          Ask
-        </button>
-      </form>
+    <div className="flex min-h-dvh flex-col bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+      <ChatHeader />
+      <main className="mx-auto w-full max-w-3xl flex-1 px-4">{hasTurns ? <MessageList /> : <EmptyState />}</main>
+      <Composer />
     </div>
-  )
-}
-
-function TurnView({ turn }: { turn: Turn }) {
-  return (
-    <section className="turn">
-      <p className="question">{turn.question}</p>
-      {turn.steps.length > 0 && <p className="steps">{turn.steps.join(' → ')}</p>}
-      {turn.sql && (
-        <details>
-          <summary>SQL</summary>
-          <pre>{turn.sql}</pre>
-        </details>
-      )}
-      {turn.answer && <p className="answer">{turn.answer}</p>}
-      {turn.status === 'streaming' && !turn.answer && <p className="pending">Thinking…</p>}
-      {turn.error && <p className="error">{turn.error}</p>}
-    </section>
   )
 }
 
