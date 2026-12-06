@@ -85,4 +85,13 @@ def test_stream_error_ends_with_error_event() -> None:
     events = parse_sse(response.text)
     assert response.status_code == 200  # headers were already sent when the error happened
     assert [name for name, _ in events] == ["thread", "step", "error"]
-    assert "boom" not in response.text  #
+    assert "boom" not in response.text  # internals stay in the server log
+
+
+def test_stream_rejects_invalid_request() -> None:
+    workflow = FakeWorkflow()
+    with make_client(workflow) as client:
+        response = client.post("/api/chat/stream", json={"question": ""})
+
+    assert response.status_code == 422
+    assert workflow.calls == []
