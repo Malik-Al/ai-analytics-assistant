@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from langgraph.graph.state import CompiledStateGraph
 
+from olist_api.events import chat_events
 from olist_api.schemas import ChatRequest, ChatResponse
 
 router = APIRouter(prefix="/api")
@@ -30,3 +33,10 @@ async def chat(body: ChatRequest, workflow: Workflow) -> ChatResponse:
     # so it belongs to this answer only when this turn took the data route
     sql = state.get("sql") if state.get("route") == "data" else None
     return ChatResponse(thread_id=thread_id, answer=state["answer"], sql=sql)
+
+
+@router.post("/chat/stream", response_class=EventSourceResponse)
+async def chat_stream(body: ChatRequest, workflow: Workflow) -> AsyncIterator[ServerSentEvent]:
+    thread_id = body.thread_id or uuid4().hex
+    async for event in chat_events(workflow, body.question, thread_id):
+        yield event

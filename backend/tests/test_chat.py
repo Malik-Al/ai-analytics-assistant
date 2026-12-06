@@ -1,36 +1,10 @@
-"""HTTP layer tests: a fake workflow instead of the real graph (no OpenAI, MCP or Postgres)."""
+"""POST /api/chat: a fake workflow instead of the real graph (no OpenAI, MCP or Postgres)."""
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from olist_api.main import create_app
-
-
-class FakeWorkflow:
-    """Duck-typed stand-in for the compiled workflow: returns a fixed final state."""
-
-    def __init__(self, state: dict) -> None:
-        self.state = state
-        self.calls: list[tuple[dict, dict]] = []  # (input, config) of every ainvoke
-
-    async def ainvoke(self, input: dict, config: dict) -> dict:
-        self.calls.append((input, config))
-        return self.state
-
-
-def make_client(workflow: FakeWorkflow) -> TestClient:
-    @asynccontextmanager
-    async def fake_lifespan(app: FastAPI):
-        app.state.workflow = workflow
-        yield
-
-    return TestClient(create_app(lifespan=fake_lifespan))
-
+from tests.fakes import FakeWorkflow, make_client
 
 DATA_STATE = {"route": "data", "sql": "SELECT 1", "answer": "R$ 6,155,806.98"}
 
