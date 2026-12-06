@@ -1,7 +1,16 @@
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { TurnView } from '@/components/TurnView'
 import { newTurn, type Turn } from '@/store/turn'
+
+const chart = vi.hoisted(() => ({ renders: 0 }))
+
+vi.mock('@/components/ResultChart', () => ({
+  default: function MockResultChart() {
+    chart.renders += 1
+    return <div data-testid="result-chart" />
+  },
+}))
 
 function turn(change: Partial<Turn>): Turn {
   return { ...newTurn('Revenue in 2017?'), ...change }
@@ -39,6 +48,14 @@ describe('TurnView', () => {
     expect(screen.getByText('Thinking…')).toBeInTheDocument()
   })
 
+  it('renders the SQL result', () => {
+    const table = { columns: ['total_revenue'], rows: [[6155806.98]], truncated: false }
+    render(<TurnView turn={turn({ sql: 'SELECT 1', table })} />)
+
+    expect(screen.getByRole('columnheader', { name: 'total_revenue' })).toBeInTheDocument()
+    expect(screen.getByText('1 row')).toBeInTheDocument()
+  })
+
   it('shows an error as an alert', () => {
     render(<TurnView turn={turn({ status: 'error', error: 'HTTP 500' })} />)
 
@@ -50,5 +67,30 @@ describe('TurnView', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent('Stopped')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not re-render the chart while the answer streams', async () => {
+    const table = {
+      columns: ['category', 'revenue'],
+      rows: [
+        ['books', 120],
+        ['toys', 80],
+        ['games', 45],
+      ],
+      truncated: false,
+    }
+    chart.renders = 0
+    const { rerender } = render(<TurnView turn={turn({ sql: 'SELECT 1', table, answer: '' })} />)
+    await screen.findByTestId('result-chart')
+    expect(chart.renders).toBe(1)
+
+    let answer = ''
+    for (let i = 0; i < 50; i++) {
+      answer += `token${i} `
+      rerender(<TurnView turn={turn({ sql: 'SELECT 1', table, answer })} />)
+    }
+
+    expect(screen.getByText(/token49/)).toBeInTheDocument()
+    expect(chart.renders).toBe(1)
   })
 })

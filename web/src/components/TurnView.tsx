@@ -1,5 +1,6 @@
 import type { Turn } from '@/store/turn'
 import { Answer } from './Answer'
+import { ResultView } from './ResultView'
 import { SqlBlock } from './SqlBlock'
 import { StepTimeline } from './StepTimeline'
 
@@ -15,6 +16,7 @@ export function TurnView({ turn }: { turn: Turn }) {
       <div className="flex flex-col gap-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
         <StepTimeline steps={turn.steps} streaming={turn.status === 'streaming'} />
         {turn.sql && <SqlBlock sql={turn.sql} />}
+        {turn.table && <ResultView table={turn.table} />}
         <Answer answer={turn.answer} status={turn.status} />
         {turn.error === 'Stopped' && (
           <p role="status" className="text-sm text-zinc-500 italic dark:text-zinc-400">
