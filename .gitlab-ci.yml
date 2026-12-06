@@ -97,3 +97,26 @@ agent_test:
   stage: test
   script:
     - uv run pytest
+
+.api:
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+  cache:
+    key:
+      files: [backend/uv.lock]
+    paths: [.uv-cache]
+  before_script:
+    - cd backend
+    - uv sync --locked
+
+api_lint:
+  extends: .api
+  stage: lint
+  script:
+    - uv run ruff format --check .
+    - uv run ruff check .
+
+api_test:
+  extends: .api
+  stage: test
+  script:
+    - uv run pytest    
