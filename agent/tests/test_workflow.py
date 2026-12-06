@@ -37,12 +37,13 @@ def describe_table(table_name: str) -> str:
     return f"Columns of {table_name}"
 
 
-@tool
-def run_readonly_sql(sql: str) -> str:
+@tool(response_format="content_and_artifact")
+def run_readonly_sql(sql: str) -> tuple[str, dict]:
     """Run one SELECT."""
     if "nope" in sql:
         raise ToolException('column "nope" does not exist')
-    return '{"rows": [[6155806.98]]}'
+    data = {"columns": ["revenue"], "rows": [[6155806.98]], "row_count": 1, "truncated": False}
+    return '{"rows": [[6155806.98]]}', {"structured_content": data}
 
 
 # like the MCP adapter: a server error comes back as a ToolMessage with status="error"
@@ -81,7 +82,7 @@ async def test_docs_route_answers_from_docs_without_sql():
     result = await workflow.ainvoke({"question": "What is AOV?"})
 
     assert result["answer"] == "The answer."
-    assert "sql" not in result
+    assert result["sql"] is None
     system, human = model.calls[1]
     assert system.content == ANSWER_PROMPT
     assert "Docs for: What is AOV?" in human.content
@@ -123,6 +124,17 @@ async def test_answer_gets_sql_and_result():
     context = model.calls[2][1].content  # 3rd LLM call: answer
     assert "SQL:\nselect 1" in context
     assert 'Result:\n{"rows": [[6155806.98]]}' in context
+
+
+async def test_run_sql_keeps_the_result_as_a_table():
+    model = ScriptedModel([Route(route="data"), SqlQuery(sql="select 1"), ANSWER])
+    workflow = build_workflow(model, TOOLS)
+
+    result = await workflow.ainvoke({"question": "Revenue in 2017?"})
+
+    # data for the UI comes from the MCP structured content; the LLM still gets text
+    assert result["table"] == {"columns": ["revenue"], "rows": [[6155806.98]], "truncated": False}
+    assert result["result"] == '{"rows": [[6155806.98]]}'
 
 
 async def test_sql_error_is_retried_with_the_error_message():
@@ -205,6 +217,25 @@ async def test_new_turn_resets_sql_attempts():
     # without the reset the 2nd turn would start at 3 attempts and never retry
     assert second["attempts"] == 2
     assert second["error"] is None
+
+
+async def test_new_turn_resets_fields_of_the_previous_turn():
+    model = ScriptedModel(
+        [Route(route="data"), SqlQuery(sql="select 1"), ANSWER]
+        + [AIMessage(content="What is AOV?"), Route(route="docs"), ANSWER]
+    )
+    workflow = build_workflow(model, TOOLS, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "t1"}}
+
+    first = await workflow.ainvoke({"question": "Revenue in 2017?"}, config)
+    second = await workflow.ainvoke({"question": "And what is AOV?"}, config)
+
+    assert first["sql"] == "select 1" and first["table"] is not None
+    # the docs turn does not carry the sql and table of the data turn
+    assert second["route"] == "docs"
+    assert second["sql"] is None
+    assert second["table"] is None
+    assert second["schema"] is None
 
 
 async def test_threads_do_not_share_history():

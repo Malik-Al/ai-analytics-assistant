@@ -29,10 +29,10 @@ async def chat(body: ChatRequest, workflow: Workflow) -> ChatResponse:
     thread_id = body.thread_id or uuid4().hex
     config = {"configurable": {"thread_id": thread_id}}
     state = await workflow.ainvoke({"question": body.question}, config)
-    # state is the whole conversation state: sql may be left from an earlier turn,
-    # so it belongs to this answer only when this turn took the data route
-    sql = state.get("sql") if state.get("route") == "data" else None
-    return ChatResponse(thread_id=thread_id, answer=state["answer"], sql=sql)
+    # the agent resets per-turn fields at the start of a turn: sql and table belong to this answer
+    return ChatResponse(
+        thread_id=thread_id, answer=state["answer"], sql=state.get("sql"), table=state.get("table")
+    )
 
 
 @router.post("/chat/stream", response_class=EventSourceResponse)

@@ -46,18 +46,43 @@ class SqlQuery(BaseModel):
     sql: str = Field(description="One read-only Postgres SELECT statement.")
 
 
+class QueryTable(TypedDict):
+    """SQL result as data (for the UI table and chart); the LLM gets it as text in `result`."""
+
+    columns: list[str]
+    rows: list[list]
+    truncated: bool  # the server cut the result at its row limit
+
+
 class WorkflowState(TypedDict, total=False):
     # conversation history (user questions and answers), kept across turns by the checkpointer
     messages: Annotated[list[AnyMessage], add_messages]
     question: str
-    route: Literal["data", "docs"]
-    docs: str
-    schema: str
-    sql: str
-    result: str
+    # per-turn fields: reset by contextualize at the start of every turn (TURN_RESET)
+    route: Literal["data", "docs"] | None
+    docs: str | None
+    schema: str | None
+    sql: str | None
+    result: str | None
+    table: QueryTable | None
     error: str | None
     attempts: int
-    answer: str
+    answer: str | None
+
+
+# The checkpointer keeps the whole state between turns: without this reset a docs turn
+# would still carry the sql/table of the previous data turn.
+TURN_RESET: WorkflowState = {
+    "route": None,
+    "docs": None,
+    "schema": None,
+    "sql": None,
+    "result": None,
+    "table": None,
+    "error": None,
+    "attempts": 0,
+    "answer": None,
+}
 
 
 async def call_tool(tool: BaseTool, args: dict) -> ToolMessage:
@@ -120,7 +145,7 @@ class WorkflowNodes:
     async def contextualize(self, state: WorkflowState) -> dict:
         """Start a turn: reset per-turn fields, turn a follow-up into a standalone question."""
         question = state["question"]
-        turn = {"messages": [HumanMessage(question)], "error": None, "attempts": 0}
+        turn = {**TURN_RESET, "messages": [HumanMessage(question)]}
         history = state.get("messages", [])
         if not history:
             return turn
@@ -159,7 +184,9 @@ class WorkflowNodes:
         attempts = state.get("attempts", 0) + 1
         if executed.status == "error":
             return {"error": executed.text, "attempts": attempts}
-        return {"result": executed.text, "error": None, "attempts": attempts}
+        data = executed.artifact["structured_content"]  # MCP outputSchema: QueryResult
+        table = QueryTable(columns=data["columns"], rows=data["rows"], truncated=data["truncated"])
+        return {"result": executed.text, "table": table, "error": None, "attempts": attempts}
 
     async def answer(self, state: WorkflowState) -> dict:
         reply = await self._model.ainvoke(

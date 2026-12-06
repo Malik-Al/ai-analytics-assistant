@@ -17,7 +17,7 @@ ANSWER_NODE = "answer"
 async def chat_events(
     workflow: CompiledStateGraph, question: str, thread_id: str
 ) -> AsyncIterator[ServerSentEvent]:
-    """Run one turn and yield: thread, step*, sql*, token*, then done (or error)."""
+    """Run one turn and yield: thread, step*, sql*, result?, token*, then done (or error)."""
     yield ServerSentEvent(event="thread", data={"thread_id": thread_id})
     config = {"configurable": {"thread_id": thread_id}}
     turn: dict = {}  # what the nodes of THIS turn returned (no leftovers from earlier turns)
@@ -37,8 +37,11 @@ async def chat_events(
             # updates: {node_name: what the node returned}, after each node
             for node, update in chunk.items():
                 yield ServerSentEvent(event="step", data={"node": node})
-                if "sql" in update:
+                # contextualize resets sql/table to None at the start of a turn: skip those
+                if update.get("sql"):
                     yield ServerSentEvent(event="sql", data={"sql": update["sql"]})
+                if update.get("table"):
+                    yield ServerSentEvent(event="result", data=update["table"])
                 turn.update(update)
     except Exception:
         logger.exception("chat turn failed (thread %s)", thread_id)

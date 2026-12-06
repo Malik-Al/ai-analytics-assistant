@@ -6,7 +6,8 @@ import pytest
 
 from tests.fakes import FakeWorkflow, make_client
 
-DATA_STATE = {"route": "data", "sql": "SELECT 1", "answer": "R$ 6,155,806.98"}
+TABLE = {"columns": ["revenue"], "rows": [[6155806.98]], "truncated": False}
+DATA_STATE = {"route": "data", "sql": "SELECT 1", "table": TABLE, "answer": "R$ 6,155,806.98"}
 
 
 def test_health() -> None:
@@ -22,7 +23,12 @@ def test_chat_returns_answer_and_sql() -> None:
         )
 
     assert response.status_code == 200
-    assert response.json() == {"thread_id": "t1", "answer": "R$ 6,155,806.98", "sql": "SELECT 1"}
+    assert response.json() == {
+        "thread_id": "t1",
+        "answer": "R$ 6,155,806.98",
+        "sql": "SELECT 1",
+        "table": TABLE,
+    }
     assert workflow.calls == [
         ({"question": "Revenue in 2017?"}, {"configurable": {"thread_id": "t1"}})
     ]
@@ -39,13 +45,14 @@ def test_chat_without_thread_id_starts_new_conversation() -> None:
     assert config["configurable"]["thread_id"] == first["thread_id"]
 
 
-def test_chat_hides_sql_left_from_earlier_turn() -> None:
-    # docs route this turn, but the state still holds sql from the previous data turn
-    workflow = FakeWorkflow({"route": "docs", "sql": "SELECT old", "answer": "AOV is ..."})
+def test_chat_docs_turn_has_no_sql_or_table() -> None:
+    # the agent resets per-turn fields, so a docs turn has sql and table set to None
+    workflow = FakeWorkflow({"route": "docs", "sql": None, "table": None, "answer": "AOV is ..."})
     with make_client(workflow) as client:
         body = client.post("/api/chat", json={"question": "What is AOV?"}).json()
 
     assert body["sql"] is None
+    assert body["table"] is None
 
 
 @pytest.mark.parametrize("payload", [{}, {"question": ""}, {"question": "q", "thread_id": ""}])

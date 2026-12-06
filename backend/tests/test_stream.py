@@ -17,8 +17,10 @@ def update(node: str, **fields) -> tuple[str, dict]:
     return ("updates", {node: fields})
 
 
+TABLE = {"columns": ["revenue"], "rows": [[6155806.98]], "truncated": False}
+
 DATA_TURN = [
-    update("contextualize", error=None, attempts=0),
+    update("contextualize", sql=None, table=None, error=None, attempts=0),  # turn reset
     token('{"route": "data"}', "route"),  # router's structured output: not for the UI
     update("route", route="data"),
     update("search_docs", docs="Revenue = sum(price)"),
@@ -26,7 +28,7 @@ DATA_TURN = [
     update("write_sql", sql="SELECT bad"),
     update("run_sql", error="column does not exist", attempts=1),
     update("write_sql", sql="SELECT 1"),
-    update("run_sql", result="6155806.98", error=None, attempts=2),
+    update("run_sql", result="6155806.98", table=TABLE, error=None, attempts=2),
     token("R$ ", "answer"),
     token("6,155,806.98", "answer"),
     ("messages", (AIMessage("R$ 6,155,806.98"), {"langgraph_node": "answer"})),  # whole message
@@ -55,6 +57,7 @@ def test_stream_data_turn() -> None:
         ("step", {"node": "write_sql"}),
         ("sql", {"sql": "SELECT 1"}),
         ("step", {"node": "run_sql"}),
+        ("result", TABLE),
         ("token", {"text": "R$ "}),
         ("token", {"text": "6,155,806.98"}),
         ("step", {"node": "answer"}),
