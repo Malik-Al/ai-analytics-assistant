@@ -1,0 +1,33 @@
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "olist-eval"
+version = "0.1.0"
+description = "Golden-set evaluation (execution accuracy) for the olist-agent"
+requires-python = ">=3.13"
+dependencies = [
+    "olist-agent",      # runner (MR 6.2) builds the workflow / ReAct graph in-process
+    "pydantic>=2.14",   # GoldenCase model: validates the YAML file
+    "pyyaml>=6.0",      # golden set is stored as YAML (multiline SQL reads well)
+]
+
+[tool.uv.sources]
+olist-agent = { path = "../agent", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

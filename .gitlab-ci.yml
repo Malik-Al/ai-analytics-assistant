@@ -143,3 +143,26 @@ web_test:
   script:
     - npm test
     - npm run build
+
+.eval:
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+  cache:
+    key:
+      files: [evals/uv.lock]
+    paths: [.uv-cache]
+  before_script:
+    - cd evals
+    - uv sync --locked
+
+eval_lint:
+  extends: .eval
+  stage: lint
+  script:
+    - uv run ruff format --check .
+    - uv run ruff check .
+
+eval_test:
+  extends: .eval
+  stage: test
+  script:
+    - uv run pytest

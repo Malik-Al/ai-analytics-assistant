@@ -1,0 +1,19 @@
+# Golden set for olist-agent. The expected answer is computed by running reference_sql,
+# so cases work on any dataset (full Olist locally, sample in CI).
+
+- id: revenue_2017
+  question: What was the total revenue in 2017?
+  lang: en
+  route: data
+  reference_sql: |
+    select sum(price) as revenue
+    from fct_order_items
+    where extract(year from order_date) = 2017
+  tags: [revenue]
+
+- id: aov_definition
+  question: What is AOV?
+  lang: en
+  route: docs
+  must_mention: [order]
+  tags: [definition]
