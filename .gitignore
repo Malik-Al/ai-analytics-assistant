@@ -19,6 +19,9 @@ Thumbs.db
 .vscode/
 
 
+# Eval reports (local runs; the baseline goes to docs/eval/)
+evals/reports/
+
 # dbt
 dbt/target/
 dbt/dbt_packages/
